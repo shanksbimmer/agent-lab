@@ -5,16 +5,20 @@ RAG = Retrieval-Augmented Generation:
   2. Augment   - give those pieces to the model as context
   3. Generate  - the model answers from them, with citations
 
-Version 1 uses keyword search (BM25), the classic search-engine formula. It's pure Python and
-easy to follow. Its weakness is that it matches words, not meaning: "mortgage" won't find
-"home loan". Version 2 will add embeddings (meaning search) to fix that.
+Version 2 uses HYBRID search, two searches merged into one ranking:
+  - keyword search (BM25): exact words. Great for names, codes and numbers like "PAN" or "v3.2".
+  - vector search (embeddings): meaning. Finds "home loan" when you ask about a "mortgage".
+They're merged with Reciprocal Rank Fusion (RRF), the same method Azure AI Search uses.
 """
 
 import math
 import re
 from pathlib import Path
 
+import numpy as np
+
 KNOWLEDGE = Path(__file__).parent / "knowledge"
+EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # small open-source embedding model, runs on the CPU
 
 # Who may see what. A user sees a document if their level >= the document's level.
 ROLE_LEVEL = {"customer": 0, "staff": 1, "manager": 2}
@@ -26,6 +30,8 @@ CURRENT_ROLE = "customer"
 STOPWORDS = set("a an the is are was of to for and or in on at by with what how do does i my me "
                 "can you your it this that be from as".split())
 
+
+# ---------- ingestion: run once at startup ----------
 
 def _words(text: str) -> list[str]:
     """Lowercase, split into words, drop filler words, and crudely turn plurals into singulars."""
@@ -41,36 +47,45 @@ def _parse(path: Path) -> tuple[dict, str]:
 
 
 def load() -> list[dict]:
-    """Ingestion: read every document and cut it into chunks, one per '## ' section."""
+    """Read every document and cut it into chunks, one per '## ' section."""
     chunks = []
     for path in sorted(KNOWLEDGE.glob("*.md")):
         meta, body = _parse(path)
         for section in re.split(r"^## ", body, flags=re.M)[1:]:
             heading, _, text = section.partition("\n")
+            full = f"{meta['title']}. {heading.strip()}. {text.strip()}"
             chunks.append({**meta, "file": path.name, "section": heading.strip(), "text": text.strip(),
-                           "words": _words(meta["title"] + " " + heading + " " + text)})
+                           "words": _words(full), "full": full})
     return chunks
 
 
 CHUNKS = load()
+_model = None  # the embedding model, loaded the first time it's needed (takes a second or two)
 
 
-def search(query: str, role: str, k: int = 4) -> list[dict]:
-    """Retrieval: return the k best chunks for this query that this role is allowed to see."""
-    # 1. Filter BEFORE searching: the model must never see what the user may not see.
-    allowed = [c for c in CHUNKS
-               if c["status"] == "current" and ACCESS_LEVEL[c["access"]] <= ROLE_LEVEL[role]]
-    if not allowed:
-        return []
+def _embedder():
+    global _model
+    if _model is None:
+        from fastembed import TextEmbedding
+        _model = TextEmbedding(EMBED_MODEL)
+        # Embed every chunk ONCE. Searching later only needs to embed the question.
+        vectors = np.array(list(_model.passage_embed([c["full"] for c in CHUNKS])))
+        for chunk, vec in zip(CHUNKS, vectors):
+            chunk["vector"] = vec / np.linalg.norm(vec)  # unit length, so a dot product = cosine
+    return _model
 
-    # 2. Score with BM25: rare words that appear often in a short chunk score highest.
-    n = len(allowed)
-    avg_len = sum(len(c["words"]) for c in allowed) / n
+
+# ---------- the two searches ----------
+
+def keyword_rank(query: str, chunks: list[dict]) -> list[dict]:
+    """BM25: rare words that appear often in a short chunk score highest. Unmatched chunks are dropped."""
+    n = len(chunks)
+    avg_len = sum(len(c["words"]) for c in chunks) / n
     scored = []
-    for c in allowed:
+    for c in chunks:
         score = 0.0
         for term in set(_words(query)):
-            df = sum(term in other["words"] for other in allowed)  # how many chunks have the word
+            df = sum(term in other["words"] for other in chunks)  # how many chunks have the word
             if df == 0:
                 continue
             idf = math.log((n - df + 0.5) / (df + 0.5) + 1)  # rare words matter more
@@ -78,9 +93,39 @@ def search(query: str, role: str, k: int = 4) -> list[dict]:
             score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len(c["words"]) / avg_len))
         if score > 0:
             scored.append((score, c))
+    return [c for _, c in sorted(scored, key=lambda p: p[0], reverse=True)]
 
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [c for _, c in scored[:k]]
+
+def vector_rank(query: str, chunks: list[dict]) -> list[dict]:
+    """Embeddings: rank every chunk by how close its meaning is to the question."""
+    q = np.array(next(iter(_embedder().query_embed([query]))))
+    q = q / np.linalg.norm(q)
+    return sorted(chunks, key=lambda c: float(c["vector"] @ q), reverse=True)
+
+
+# ---------- hybrid: merge the two rankings ----------
+
+def search(query: str, role: str, k: int = 4, mode: str = "hybrid") -> list[dict]:
+    """Return the k best chunks this role may see. mode: 'keyword', 'vector' or 'hybrid'."""
+    # 1. Filter BEFORE searching: the model must never see what the user may not see.
+    allowed = [c for c in CHUNKS
+               if c["status"] == "current" and ACCESS_LEVEL[c["access"]] <= ROLE_LEVEL[role]]
+    if not allowed:
+        return []
+    if mode == "keyword":
+        return keyword_rank(query, allowed)[:k]
+    if mode == "vector":
+        return vector_rank(query, allowed)[:k]
+
+    # 2. Reciprocal Rank Fusion: each search gives a chunk 1/(60 + its rank) points; add them up.
+    #    Uses positions, not raw scores, because BM25 and cosine scores are on different scales.
+    points: dict[int, float] = {}
+    for ranking in (keyword_rank(query, allowed), vector_rank(query, allowed)):
+        for rank, c in enumerate(ranking, start=1):
+            points[id(c)] = points.get(id(c), 0.0) + 1 / (60 + rank)
+    by_id = {id(c): c for c in allowed}
+    best = sorted(points, key=points.get, reverse=True)[:k]
+    return [by_id[i] for i in best]
 
 
 def search_knowledge(query: str) -> str:
