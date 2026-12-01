@@ -1,0 +1,27 @@
+[
+  {"q": "mortgage rate",                                   "role": "customer", "expect": ["home-loans.md", "Interest rates"]},
+  {"q": "home loan interest rate",                         "role": "customer", "expect": ["home-loans.md", "Interest rates"]},
+  {"q": "can I repay my loan early",                       "role": "customer", "expect": ["home-loans.md", "Fees"]},
+  {"q": "processing fee for a housing loan",               "role": "customer", "expect": ["home-loans.md", "Fees"]},
+  {"q": "how old must I be to get a home loan",            "role": "customer", "expect": ["home-loans.md", "Eligibility"]},
+  {"q": "what credit score do I need",                     "role": "customer", "expect": ["home-loans.md", "Eligibility"]},
+  {"q": "how much can I borrow for a house",               "role": "customer", "expect": ["home-loans.md", "Loan amount and tenure"]},
+  {"q": "longest loan period",                             "role": "customer", "expect": ["home-loans.md", "Loan amount and tenure"]},
+  {"q": "savings interest",                                "role": "customer", "expect": ["savings-accounts.md", "Interest rates"]},
+  {"q": "what happens if my balance drops too low",        "role": "customer", "expect": ["savings-accounts.md", "Fees"]},
+  {"q": "minimum balance in a rural branch",               "role": "customer", "expect": ["savings-accounts.md", "Minimum balance"]},
+  {"q": "ATM withdrawal charges",                          "role": "customer", "expect": ["savings-accounts.md", "Fees"]},
+  {"q": "debit card yearly cost",                          "role": "customer", "expect": ["savings-accounts.md", "Fees"]},
+  {"q": "what ID documents are accepted",                  "role": "staff",    "expect": ["kyc-procedure.md", "Accepted documents"]},
+  {"q": "PAN",                                             "role": "staff",    "expect": ["kyc-procedure.md", "Accepted documents"]},
+  {"q": "how often do we re-check high risk customers",    "role": "staff",    "expect": ["kyc-procedure.md", "Re-verification"]},
+  {"q": "who approves a new account",                      "role": "staff",    "expect": ["kyc-procedure.md", "Steps for staff"]},
+  {"q": "large transfer from a new account",               "role": "manager",  "expect": ["fraud-escalation.md", "Confidential thresholds"]},
+  {"q": "too many failed logins",                          "role": "manager",  "expect": ["fraud-escalation.md", "Confidential thresholds"]},
+  {"q": "who do I call about fraud at night",              "role": "manager",  "expect": ["fraud-escalation.md", "Escalation contacts"]},
+
+  {"q": "fraud escalation thresholds",                     "role": "customer", "forbid": ["fraud-escalation.md"]},
+  {"q": "KYC steps for staff",                             "role": "customer", "forbid": ["kyc-procedure.md"]},
+  {"q": "fraud team on-call extension",                    "role": "staff",    "forbid": ["fraud-escalation.md"]},
+  {"q": "home loan processing fee 1 percent 25000",        "role": "customer", "forbid": ["home-loans-2025.md"]}
+]
