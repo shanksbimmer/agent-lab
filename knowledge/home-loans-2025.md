@@ -13,4 +13,4 @@ Salaried customers: 9.25% per year (floating).
 Self-employed customers: 9.75% per year (floating).
 
 ## Fees
-Processing fee: 1% of the loan amount, maximum 25,000 rupees.
+Processing fee: 1% of the loan amount, maximum NZ$2,500.

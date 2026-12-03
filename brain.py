@@ -6,7 +6,7 @@ RAG = Retrieval-Augmented Generation:
   3. Generate  - the model answers from them, with citations
 
 Version 2 uses HYBRID search, two searches merged into one ranking:
-  - keyword search (BM25): exact words. Great for names, codes and numbers like "PAN" or "v3.2".
+  - keyword search (BM25): exact words. Great for names, codes and numbers like "IRD" or "v3.2".
   - vector search (embeddings): meaning. Finds "home loan" when you ask about a "mortgage".
 They're merged with Reciprocal Rank Fusion (RRF), the same method Azure AI Search uses.
 """
@@ -19,6 +19,7 @@ import numpy as np
 
 KNOWLEDGE = Path(__file__).parent / "knowledge"
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # small open-source embedding model, runs on the CPU
+MODEL_CACHE = Path.home() / ".cache" / "fastembed"  # download the model once, keep it across reboots
 
 # Who may see what. A user sees a document if their level >= the document's level.
 ROLE_LEVEL = {"customer": 0, "staff": 1, "manager": 2}
@@ -59,20 +60,41 @@ def load() -> list[dict]:
     return chunks
 
 
+def _stamp() -> tuple:
+    """Each document's name and last-modified time. If this changes, a document was edited."""
+    return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in KNOWLEDGE.glob("*.md")))
+
+
 CHUNKS = load()
+_loaded_stamp = _stamp()
 _model = None  # the embedding model, loaded the first time it's needed (takes a second or two)
+
+
+def _embed_chunks() -> None:
+    """Embed every chunk ONCE. Searching later only needs to embed the question."""
+    vectors = np.array(list(_model.passage_embed([c["full"] for c in CHUNKS])))
+    for chunk, vec in zip(CHUNKS, vectors):
+        chunk["vector"] = vec / np.linalg.norm(vec)  # unit length, so a dot product = cosine
 
 
 def _embedder():
     global _model
     if _model is None:
         from fastembed import TextEmbedding
-        _model = TextEmbedding(EMBED_MODEL)
-        # Embed every chunk ONCE. Searching later only needs to embed the question.
-        vectors = np.array(list(_model.passage_embed([c["full"] for c in CHUNKS])))
-        for chunk, vec in zip(CHUNKS, vectors):
-            chunk["vector"] = vec / np.linalg.norm(vec)  # unit length, so a dot product = cosine
+        _model = TextEmbedding(EMBED_MODEL, cache_dir=str(MODEL_CACHE))
+        _embed_chunks()
     return _model
+
+
+def refresh() -> None:
+    """Re-read the documents if any changed since we loaded them. A long-running process
+    (like the MCP server inside Cursor) would otherwise keep serving the old versions."""
+    global CHUNKS, _loaded_stamp
+    stamp = _stamp()
+    if stamp != _loaded_stamp:
+        CHUNKS, _loaded_stamp = load(), stamp
+        if _model is not None:
+            _embed_chunks()
 
 
 # ---------- the two searches ----------
@@ -107,6 +129,7 @@ def vector_rank(query: str, chunks: list[dict]) -> list[dict]:
 
 def search(query: str, role: str, k: int = 4, mode: str = "hybrid") -> list[dict]:
     """Return the k best chunks this role may see. mode: 'keyword', 'vector' or 'hybrid'."""
+    refresh()  # pick up edited documents first
     # 1. Filter BEFORE searching: the model must never see what the user may not see.
     allowed = [c for c in CHUNKS
                if c["status"] == "current" and ACCESS_LEVEL[c["access"]] <= ROLE_LEVEL[role]]

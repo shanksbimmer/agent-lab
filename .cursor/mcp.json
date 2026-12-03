@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "lab-bank-brain": {
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["${workspaceFolder}/mcp_server.py"],
+      "env": { "AGENT_ROLE": "customer" }
+    }
+  }
+}

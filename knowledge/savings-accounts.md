@@ -9,13 +9,13 @@ updated: 2026-08-15
 (Fictional sample document for learning. Lab Bank is not a real bank.)
 
 ## Interest rates
-Balances up to 1 lakh rupees: 3.0% per year.
-Balances above 1 lakh rupees: 3.5% per year. Interest is paid quarterly.
+Balances up to NZ$10,000: 3.0% per year.
+Balances above NZ$10,000: 3.5% per year. Interest is paid quarterly.
 
 ## Minimum balance
-Metro branches: average monthly balance of 10,000 rupees.
-Rural branches: 2,000 rupees. Salary accounts have no minimum balance.
+City branches: average monthly balance of NZ$1,000.
+Regional branches: NZ$200. Salary accounts have no minimum balance.
 
 ## Fees
-Missing the minimum balance costs 300 rupees per month.
-Debit card annual fee: 200 rupees. The first 5 ATM withdrawals each month are free.
+Missing the minimum balance costs NZ$7.50 per month.
+Debit card annual fee: NZ$10. The first 5 ATM withdrawals each month are free.

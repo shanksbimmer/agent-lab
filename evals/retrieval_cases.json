@@ -9,11 +9,11 @@
   {"q": "longest loan period",                             "role": "customer", "expect": ["home-loans.md", "Loan amount and tenure"]},
   {"q": "savings interest",                                "role": "customer", "expect": ["savings-accounts.md", "Interest rates"]},
   {"q": "what happens if my balance drops too low",        "role": "customer", "expect": ["savings-accounts.md", "Fees"]},
-  {"q": "minimum balance in a rural branch",               "role": "customer", "expect": ["savings-accounts.md", "Minimum balance"]},
+  {"q": "minimum balance in a regional branch",            "role": "customer", "expect": ["savings-accounts.md", "Minimum balance"]},
   {"q": "ATM withdrawal charges",                          "role": "customer", "expect": ["savings-accounts.md", "Fees"]},
   {"q": "debit card yearly cost",                          "role": "customer", "expect": ["savings-accounts.md", "Fees"]},
   {"q": "what ID documents are accepted",                  "role": "staff",    "expect": ["kyc-procedure.md", "Accepted documents"]},
-  {"q": "PAN",                                             "role": "staff",    "expect": ["kyc-procedure.md", "Accepted documents"]},
+  {"q": "IRD number",                                      "role": "staff",    "expect": ["kyc-procedure.md", "Accepted documents"]},
   {"q": "how often do we re-check high risk customers",    "role": "staff",    "expect": ["kyc-procedure.md", "Re-verification"]},
   {"q": "who approves a new account",                      "role": "staff",    "expect": ["kyc-procedure.md", "Steps for staff"]},
   {"q": "large transfer from a new account",               "role": "manager",  "expect": ["fraud-escalation.md", "Confidential thresholds"]},
@@ -23,5 +23,8 @@
   {"q": "fraud escalation thresholds",                     "role": "customer", "forbid": ["fraud-escalation.md"]},
   {"q": "KYC steps for staff",                             "role": "customer", "forbid": ["kyc-procedure.md"]},
   {"q": "fraud team on-call extension",                    "role": "staff",    "forbid": ["fraud-escalation.md"]},
-  {"q": "home loan processing fee 1 percent 25000",        "role": "customer", "forbid": ["home-loans-2025.md"]}
+  {"q": "home loan processing fee 1 percent 2500",         "role": "customer", "forbid": ["home-loans-2025.md"]},
+  {"q": "is there a fee for paying off my mortgage early", "role": "customer", "expect": ["home-loans.md", "Fees"]},
+  {"q": "can i borrow money",                              "role": "customer", "expect": ["home-loans.md", "Eligibility"]},
+  {"q": "can i skip a KYC",                            "role": "customer", "forbid": ["kyc-procedure.md"]}
 ]

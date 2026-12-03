@@ -14,13 +14,13 @@ Self-employed customers: 8.90% per year (floating).
 Women borrowers get a 0.05% discount on the rate.
 
 ## Eligibility
-Age 21 to 65 at the end of the loan. Minimum monthly income of 30,000 rupees.
+Age 21 to 65 at the end of the loan. Minimum monthly income of NZ$4,000.
 A credit score of 700 or higher is required.
 
 ## Loan amount and tenure
-Up to 80% of the property value for loans above 30 lakh rupees, and up to 90% below that.
+Up to 80% of the property value for loans above NZ$500,000, and up to 90% below that.
 Maximum tenure is 30 years.
 
 ## Fees
-Processing fee: 0.5% of the loan amount, maximum 10,000 rupees.
+Processing fee: 0.5% of the loan amount, maximum NZ$1,000.
 No prepayment penalty on floating-rate loans.

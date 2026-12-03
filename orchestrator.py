@@ -6,6 +6,7 @@ Run:  .venv/bin/python orchestrator.py
 import os
 
 import brain
+import cache
 from agents import SPECIALISTS
 from loop import BACKEND, MODEL, audit, cost_usd, run_agent
 
@@ -22,8 +23,20 @@ def delegate(specialist: str, task: str) -> str:
     spec = SPECIALISTS[specialist]
     print(f"\n  → Orchestrator hands off to [{specialist}]: {task[:120]}")
     audit("orchestrator", "delegated", specialist=specialist, task=task)
+
+    # Only knowledge answers are cached. Live checks (disk, network...) must always run fresh.
+    cacheable = specialist == "docs"
+    if cacheable:
+        cached, similarity = cache.lookup(task, brain.CURRENT_ROLE)
+        if cached:
+            print(f"  ← [{specialist}] answered from cache (similarity {similarity:.2f}, no model call)")
+            audit(specialist, "cache_hit", similarity=round(similarity, 3), role=brain.CURRENT_ROLE)
+            return cached
+
     answer = run_agent(specialist, spec["system"], spec["tools"],
                        messages=[{"role": "user", "content": task}], effort="low")
+    if cacheable:
+        cache.store(task, brain.CURRENT_ROLE, answer)
     print(f"  ← [{specialist}] finished")
     return answer
 
@@ -51,7 +64,7 @@ def main():
     brain.CURRENT_ROLE = os.environ.get("AGENT_ROLE", "customer")  # stands in for a real login
     print(f"Agent Lab — your AI team, running on {MODEL} ({BACKEND}). Type a request, or 'quit'.\n"
           f"Logged in as: {brain.CURRENT_ROLE}  (switch with: role customer | role staff | role manager)\n"
-          "Try: 'what is the home loan interest rate?'\n")
+          "Try: 'what is the home loan interest rate?'   ('cache clear' empties the answer cache)\n")
     history = []  # the Orchestrator remembers the whole chat
     while True:
         try:
@@ -61,6 +74,11 @@ def main():
         if text.lower() in {"quit", "exit"}:
             break
         if not text:
+            continue
+        if text == "cache clear":
+            cache.clear()
+            audit("user", "cache_cleared")
+            print("  Answer cache cleared.\n")
             continue
         if text.startswith("role "):  # the HUMAN switches role here; the model can't
             role = text.split()[1]

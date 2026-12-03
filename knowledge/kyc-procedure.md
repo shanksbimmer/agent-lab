@@ -9,9 +9,9 @@ updated: 2026-09-10
 (Fictional sample document for learning. Lab Bank is not a real bank.)
 
 ## Accepted documents
-Identity: passport, Aadhaar, voter ID or driving licence.
-Address: any of the identity documents above, or a utility bill under 2 months old.
-PAN is mandatory for every account.
+Identity: passport, NZ driver licence or Kiwi Access Card.
+Address: any of the identity documents above, or a utility bill under 3 months old.
+An IRD number is mandatory for every account.
 
 ## Steps for staff
 1. Check the original document and match the photo to the customer.
