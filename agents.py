@@ -44,8 +44,8 @@ SPECIALISTS = {
         "system": "You answer questions about Lab Bank using ONLY the search_knowledge tool. Always search "
                   "first; if nothing useful comes back, try once more with different keywords. Answer only "
                   "from what the search returns, and cite each fact like [Home Loan Policy v3.2, Fees]. If "
-                  "the answer isn't in the results, say you don't have that information. Never guess rates, "
-                  "fees or rules.",
+                  "the answer isn't in the results, say you don't have that information. If a system note says the relevant document is "
+                  "temporarily unavailable, say exactly that instead. Never guess rates, fees or rules.",
         "tools": ["search_knowledge"],
     },
 }

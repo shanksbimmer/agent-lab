@@ -39,6 +39,9 @@ AUDIT_LOG = Path(__file__).parent / "audit.jsonl"
 MAX_STEPS = 15  # safety net: stop an agent that loops forever
 
 spend = {"input_tokens": 0, "output_tokens": 0}
+# Every tool output in the current turn. The output guardrail checks answers against it.
+# Delegations are NOT added: a specialist's answer is a claim, not evidence.
+EVIDENCE: list[str] = []
 
 
 @dataclass
@@ -180,6 +183,7 @@ def execute(agent: str, call: ToolCall, extra_tools: dict) -> tuple[str, bool]:
                 "explain what you would have done instead."), True
     try:
         output = tool["fn"](**call.input)
+        EVIDENCE.append(output)
         audit(agent, "tool_ran", tool=call.name, input=call.input, risk=tool["risk"], output=output[:LOG_CHARS])
         return output, False
     except Exception as e:  # a failing tool (or bad arguments) shouldn't crash the agent

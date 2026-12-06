@@ -7,6 +7,8 @@ import os
 
 import brain
 import cache
+import guardrails
+import loop
 from agents import SPECIALISTS
 from loop import BACKEND, MODEL, audit, cost_usd, run_agent
 
@@ -14,7 +16,9 @@ ORCHESTRATOR_SYSTEM = (
     "You are the Orchestrator of a small AI team. Understand what the user wants, then delegate the work "
     "to the right specialist with the delegate tool, giving them a complete, self-contained brief "
     "(they can't see this chat). You may delegate several times, in sequence, for multi-step jobs. "
-    "Answer simple questions yourself without delegating. Finish with a short summary for the user."
+    "Answer simple questions yourself without delegating. Never state Lab Bank facts (rates, fees, "
+    "limits, rules) yourself: always delegate those to the docs specialist, even if you think you know. "
+    "Finish with a short summary for the user."
 )
 
 
@@ -31,6 +35,7 @@ def delegate(specialist: str, task: str) -> str:
         if cached:
             print(f"  ← [{specialist}] answered from cache (similarity {similarity:.2f}, no model call)")
             audit(specialist, "cache_hit", similarity=round(similarity, 3), role=brain.CURRENT_ROLE)
+            loop.EVIDENCE.append(brain.search_knowledge(task))  # the documents behind the cached answer
             return cached
 
     answer = run_agent(specialist, spec["system"], spec["tools"],
@@ -60,11 +65,23 @@ DELEGATE_SCHEMA = {
 }
 
 
+def report_alerts() -> None:
+    """Ops alerts from the brain's ingestion checks: at startup, and after every turn, because
+    documents can change while the app runs. In production these would page the content owners."""
+    alerts = brain.pop_alerts()
+    for a in alerts:
+        print(f"  ⚠ [ops alert] {a['event']}: {a['file']}" + (f" ({'; '.join(a['reasons'])})" if a["reasons"] else ""))
+        audit("brain", a["event"].replace(" ", "_"), file=a["file"], reasons=a["reasons"])
+    if alerts:
+        print()
+
+
 def main():
     brain.CURRENT_ROLE = os.environ.get("AGENT_ROLE", "customer")  # stands in for a real login
     print(f"Agent Lab — your AI team, running on {MODEL} ({BACKEND}). Type a request, or 'quit'.\n"
           f"Logged in as: {brain.CURRENT_ROLE}  (switch with: role customer | role staff | role manager)\n"
           "Try: 'what is the home loan interest rate?'   ('cache clear' empties the answer cache)\n")
+    report_alerts()
     history = []  # the Orchestrator remembers the whole chat
     while True:
         try:
@@ -92,6 +109,7 @@ def main():
             continue
         audit("user", "request", text=text, role=brain.CURRENT_ROLE)
         history.append({"role": "user", "content": text})
+        loop.EVIDENCE.clear()  # evidence is per turn
         try:
             reply = run_agent("orchestrator", ORCHESTRATOR_SYSTEM, tool_names=[], messages=history,
                               extra_tools={"delegate": (DELEGATE_SCHEMA, delegate)})
@@ -100,7 +118,14 @@ def main():
             print(f"\n  ✖ {type(e).__name__}: {e}\n")
             history.clear()  # the half-finished turn can't be resumed cleanly; start fresh
             continue
+        # Output guardrail: block answers with rates/amounts that no tool result backs up.
+        problems = guardrails.ungrounded(reply, loop.EVIDENCE, text)
+        if problems:
+            audit("guardrail", "blocked", ungrounded=problems, text=reply[:loop.LOG_CHARS])
+            reply = guardrails.BLOCKED.format(", ".join(problems))
+            history[-1] = {"role": "assistant", "content": reply}  # don't let the bad answer linger in memory
         print(f"\norchestrator › {reply}\n   (session cost so far: ${cost_usd():.4f})\n")
+        report_alerts()  # documents may have changed (and been quarantined) during this turn
 
 
 if __name__ == "__main__":

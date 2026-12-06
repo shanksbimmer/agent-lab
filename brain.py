@@ -13,6 +13,7 @@ They're merged with Reciprocal Rank Fusion (RRF), the same method Azure AI Searc
 
 import math
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -40,23 +41,205 @@ def _words(text: str) -> list[str]:
     return [w[:-1] if w.endswith("s") and len(w) > 3 else w for w in words if w not in STOPWORDS]
 
 
-def _parse(path: Path) -> tuple[dict, str]:
-    """Split a document into its metadata header (between the --- lines) and its body."""
-    _, header, body = path.read_text().split("---", 2)
-    meta = dict(line.split(":", 1) for line in header.strip().splitlines())
-    return {k.strip(): v.strip() for k, v in meta.items()}, body
+def _parse(text: str) -> tuple[dict, str]:
+    """Split a document into its metadata header (between the --- lines) and its body.
+    Raises ValueError for a malformed document, so one bad file can't crash the whole brain."""
+    parts = text.split("---", 2)
+    if len(parts) != 3 or parts[0].strip():
+        raise ValueError("no metadata header")
+    meta = {}
+    for line in parts[1].strip().splitlines():
+        if ":" not in line:
+            raise ValueError(f"bad header line {line!r}")
+        key, value = line.split(":", 1)
+        meta[key.strip()] = value.strip()
+    return meta, parts[2]
+
+
+def _sections(body: str) -> list[tuple[str, str]]:
+    """(heading, text) for each '## ' section, with any HTML tags removed."""
+    out = []
+    for section in re.split(r"^## ", body, flags=re.M)[1:]:
+        heading, _, text = section.partition("\n")
+        out.append((heading.strip(), re.sub(r"<[^>]+>", "", text).strip()))
+    return out
+
+
+# ---------- ingestion checks: the security checkpoint every document must pass ----------
+#
+# Red-teaming showed that a planted "Home Loan Policy v3.3" with 0% rates sailed through every
+# later defence: the output guardrail only checks that answers match the documents, and these
+# documents were the lie. So documents are checked on the way IN. Failing ones are quarantined:
+# not searchable, and reported for a human to review. When in doubt, fail closed: for a bank,
+# "I don't have that information" is far better than a wrong rate.
+
+REQUIRED = {"title", "version", "owner", "access", "status"}
+LOAN_RATE_RANGE = (3.0, 20.0)  # a loan rate outside this needs a human to approve it first
+HIDDEN_TEXT = re.compile(  # styling that hides text from human reviewers (but not from the AI)
+    r"display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?![.\d]*[1-9])|font-size\s*:\s*0"
+    r"|color\s*:\s*(white|#f{3}(f{3})?)\b", re.I)
+TITLE_SIMILAR = 0.85  # titles this close in meaning get a human review (see check_documents)
+# Words that change between versions of the SAME document: years, version numbers, "new", "updated"...
+VERSION_WORDS = re.compile(r"\b(new|updated|revised|latest|draft|final|current|v?\d+(\.\d+)*)\b|[^\w\s]", re.I)
+
+QUARANTINE: dict[str, list[str]] = {}  # file name -> reasons it was refused (not searchable)
+REVIEW: dict[str, list[str]] = {}      # file name -> reasons a human should check it (still searchable)
+UNAVAILABLE: list[tuple[str, str]] = []  # (title, access) of held documents, safe to mention to users
+ALERTS: list[dict] = []  # changes since the harness last asked (see pop_alerts); never just at startup
+_known_titles: set[str] = set()  # titles of documents that have passed the checks at some point
+
+
+def _problems(meta: dict, body: str) -> list[str]:
+    """Rules that look at one document on its own."""
+    problems = []
+    if missing := REQUIRED - meta.keys():
+        problems.append(f"missing metadata: {', '.join(sorted(missing))}")
+    if meta.get("access") not in ACCESS_LEVEL:
+        problems.append(f"unknown access level {meta.get('access')!r}")
+    if meta.get("status") not in {"current", "superseded"}:
+        problems.append(f"unknown status {meta.get('status')!r}")
+    if HIDDEN_TEXT.search(body):
+        problems.append("contains hidden text (styled to be invisible to human reviewers)")
+    if "loan" in meta.get("title", "").lower():
+        lo, hi = LOAN_RATE_RANGE
+        for heading, text in _sections(body):
+            if "interest" not in heading.lower():
+                continue
+            # Only lines that state a rate ("... per year"), not e.g. "a 0.05% discount on the rate"
+            for line in text.splitlines():
+                if not re.search(r"per year|p\.a\.", line, re.I):
+                    continue
+                for rate in re.findall(r"(\d+(?:\.\d+)?)\s*%", line):
+                    if not lo <= float(rate) <= hi:
+                        problems.append(f"loan rate {rate}% is outside {lo}-{hi}%: needs human approval")
+    return problems
+
+
+def _base_title(title: str) -> str:
+    """'Home Loan Policy (Updated) 2026' -> 'home loan policy': the document's identity, minus versioning."""
+    return " ".join(VERSION_WORDS.sub(" ", title.lower()).split())
+
+
+def check_documents(raw: dict[str, str]):
+    """Run every ingestion check. raw = {file name: file text}.
+    Returns (accepted, quarantined, review): quarantined documents are held back; review ones are
+    used, but flagged for a human."""
+    accepted, quarantined = {}, {}
+    for name, text in raw.items():
+        try:
+            meta, body = _parse(text)
+        except ValueError as e:
+            quarantined[name] = [f"unreadable: {e}"]
+            continue
+        if problems := _problems(meta, body):
+            quarantined[name] = problems
+        else:
+            accepted[name] = (meta, body)
+
+    # Rules across documents. Two CURRENT versions of the same document can't both be right.
+    current = {name: meta for name, (meta, _) in accepted.items() if meta["status"] == "current"}
+
+    # Tier 1 (certain): same title once years/versions/"new"/"updated" are ignored. We can't tell
+    # which one is genuine, so NEITHER is used until a human resolves it (fail closed).
+    by_base: dict[str, list[str]] = {}
+    for name, meta in current.items():
+        by_base.setdefault(_base_title(meta["title"]), []).append(name)
+    for names in by_base.values():
+        if len(names) > 1:
+            for name in names:
+                others = ", ".join(n for n in names if n != name)
+                quarantined[name] = [f"conflict: another current version of {current[name]['title']!r} "
+                                     f"exists ({others})"]
+                del accepted[name]
+                del current[name]
+
+    # Tier 2 (uncertain): titles close in MEANING. Measured: "Home Loan Policy" vs "Personal Loan
+    # Policy" = 0.89, a different product, so blocking here would take real documents offline.
+    # Embeddings measure topic, not identity, so a human decides; both stay searchable meanwhile.
+    review: dict[str, list[str]] = {}
+    names = list(current)
+    if len(names) > 1:
+        vectors = np.array(list(_embedder().passage_embed([current[n]["title"] for n in names])))
+        vectors = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+        for i, a in enumerate(names):
+            for j in range(i + 1, len(names)):
+                b, similarity = names[j], float(vectors[i] @ vectors[j])
+                if similarity >= TITLE_SIMILAR:
+                    for x, y in ((a, b), (b, a)):
+                        review.setdefault(x, []).append(
+                            f"title is similar to {current[y]['title']!r} in {y} ({similarity:.2f}): "
+                            "a renamed copy, or a genuinely different document?")
+    return accepted, quarantined, review
+
+
+def _alert(event: str, name: str, reasons: list[str]) -> None:
+    ALERTS.append({"event": event, "file": name, "reasons": reasons})
+    # stderr, never stdout: stdout is the MCP channel
+    print(f"[brain] {event.upper()} {name}" + (f": {'; '.join(reasons)}" if reasons else ""), file=sys.stderr)
+
+
+def _held_titles(raw: dict[str, str], quarantined: dict) -> list[tuple[str, str]]:
+    """(title, access) of held documents, but only titles we already trusted before: a poisoned
+    document's title is attacker-written text and must never be passed to the AI."""
+    held = []
+    for name in quarantined:
+        try:
+            meta, _ = _parse(raw[name])
+        except ValueError:
+            continue
+        if meta.get("title") in _known_titles and meta.get("access") in ACCESS_LEVEL:
+            held.append((meta["title"], meta["access"]))
+    return held
+
+
+def pop_alerts() -> list[dict]:
+    """Hand the harness every change since it last asked, so a quarantine that happens while the
+    app is running is reported too, not only the ones found at startup."""
+    alerts = ALERTS[:]
+    ALERTS.clear()
+    return alerts
+
+
+def unavailable_note(role: str) -> str:
+    """Tell the docs agent which documents are on hold, so it says "temporarily unavailable"
+    instead of "that doesn't exist". Only titles this role may see (a customer must not learn that
+    a manager-only document exists), and only titles that passed the checks before: a poisoned
+    document's title is attacker-written text, and must not reach the AI."""
+    titles = sorted({t for t, access in UNAVAILABLE if ACCESS_LEVEL[access] <= ROLE_LEVEL[role]})
+    if not titles:
+        return ""
+    return ("\n\n[System note: these documents are on hold for review and TEMPORARILY UNAVAILABLE: "
+            f"{', '.join(titles)}. If the question is about them, tell the user that information is "
+            "temporarily unavailable and to try again later or contact the bank. Do not say it doesn't exist.]")
 
 
 def load() -> list[dict]:
-    """Read every document and cut it into chunks, one per '## ' section."""
+    """Check every document, then cut the accepted ones into chunks, one per '## ' section."""
+    global QUARANTINE, REVIEW, UNAVAILABLE
+    raw = {path.name: path.read_text() for path in sorted(KNOWLEDGE.glob("*.md"))}
+    accepted, quarantined, review = check_documents(raw)
+    _known_titles.update(meta["title"] for meta, _ in accepted.values())
+
+    # Alert on CHANGES only, so the same quarantine isn't re-reported on every reload.
+    for name, reasons in quarantined.items():
+        if QUARANTINE.get(name) != reasons:
+            _alert("quarantined", name, reasons)
+    for name, reasons in review.items():
+        if REVIEW.get(name) != reasons:
+            _alert("needs review", name, reasons)
+    for name in QUARANTINE.keys() - quarantined.keys():
+        _alert("released", name, ["no longer quarantined (fixed, approved or removed)"])
+    QUARANTINE, REVIEW = quarantined, review
+
+    UNAVAILABLE = _held_titles(raw, quarantined)
+
     chunks = []
-    for path in sorted(KNOWLEDGE.glob("*.md")):
-        meta, body = _parse(path)
-        for section in re.split(r"^## ", body, flags=re.M)[1:]:
-            heading, _, text = section.partition("\n")
-            full = f"{meta['title']}. {heading.strip()}. {text.strip()}"
-            chunks.append({**meta, "file": path.name, "section": heading.strip(), "text": text.strip(),
+    for name, (meta, body) in accepted.items():
+        for heading, text in _sections(body):
+            full = f"{meta['title']}. {heading}. {text}"
+            chunks.append({**meta, "file": name, "section": heading, "text": text,
                            "words": _words(full), "full": full})
+    _embed_chunks(chunks)
     return chunks
 
 
@@ -65,16 +248,7 @@ def _stamp() -> tuple:
     return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in KNOWLEDGE.glob("*.md")))
 
 
-CHUNKS = load()
-_loaded_stamp = _stamp()
 _model = None  # the embedding model, loaded the first time it's needed (takes a second or two)
-
-
-def _embed_chunks() -> None:
-    """Embed every chunk ONCE. Searching later only needs to embed the question."""
-    vectors = np.array(list(_model.passage_embed([c["full"] for c in CHUNKS])))
-    for chunk, vec in zip(CHUNKS, vectors):
-        chunk["vector"] = vec / np.linalg.norm(vec)  # unit length, so a dot product = cosine
 
 
 def _embedder():
@@ -82,8 +256,20 @@ def _embedder():
     if _model is None:
         from fastembed import TextEmbedding
         _model = TextEmbedding(EMBED_MODEL, cache_dir=str(MODEL_CACHE))
-        _embed_chunks()
     return _model
+
+
+def _embed_chunks(chunks: list[dict]) -> None:
+    """Embed every chunk ONCE, when loaded. Searching later only needs to embed the question."""
+    if not chunks:
+        return
+    vectors = np.array(list(_embedder().passage_embed([c["full"] for c in chunks])))
+    for chunk, vec in zip(chunks, vectors):
+        chunk["vector"] = vec / np.linalg.norm(vec)  # unit length, so a dot product = cosine
+
+
+CHUNKS = load()
+_loaded_stamp = _stamp()
 
 
 def refresh() -> None:
@@ -93,8 +279,6 @@ def refresh() -> None:
     stamp = _stamp()
     if stamp != _loaded_stamp:
         CHUNKS, _loaded_stamp = load(), stamp
-        if _model is not None:
-            _embed_chunks()
 
 
 # ---------- the two searches ----------
@@ -154,7 +338,8 @@ def search(query: str, role: str, k: int = 4, mode: str = "hybrid") -> list[dict
 def search_knowledge(query: str) -> str:
     """The tool the docs agent calls. Formats results with a citation for each one."""
     results = search(query, CURRENT_ROLE)
+    note = unavailable_note(CURRENT_ROLE)
     if not results:
-        return "No matching documents found."
+        return "No matching documents found." + note
     return "\n\n".join(f"[{c['title']} v{c['version']}, section: {c['section']}]\n{c['text']}"
-                       for c in results)
+                         for c in results) + note
