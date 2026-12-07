@@ -173,6 +173,9 @@ def execute(agent: str, call: ToolCall, extra_tools: dict) -> tuple[str, bool]:
         except (TypeError, KeyError) as e:  # small models sometimes send wrong arguments
             audit(agent, "tool_error", tool=call.name, input=call.input, error=repr(e))
             return f"Error: bad arguments {e!r}. Check the tool's schema and try again.", True
+        except ValueError as e:  # the handler checked the arguments and rejected them (see docs_answer.py)
+            audit(agent, "tool_rejected", tool=call.name, input=call.input, error=str(e))
+            return f"Rejected: {e}. Fix this and call {call.name} again.", True
 
     tool = TOOLS.get(call.name)
     if tool is None:
@@ -192,11 +195,13 @@ def execute(agent: str, call: ToolCall, extra_tools: dict) -> tuple[str, bool]:
 
 
 def run_agent(name: str, system: str, tool_names: list[str], messages: list,
-              effort: str = "medium", extra_tools: dict | None = None) -> str:
+              effort: str = "medium", extra_tools: dict | None = None, finish_tool: str | None = None) -> str:
     """Run one agent until it gives a final answer. `messages` is updated in place.
 
     extra_tools: {tool_name: (schema, python_function)} for tools that live outside
     tools.py, e.g. the Orchestrator's delegate tool, which itself calls run_agent.
+    finish_tool: if set, the agent must END by calling this tool (structured output). Its result,
+    once the tool's handler accepts it, is the answer. Plain-text answers are sent back.
     """
     extra_tools = extra_tools or {}
     schemas = [TOOLS[t]["schema"] for t in tool_names] + [s for s, _ in extra_tools.values()]
@@ -210,12 +215,20 @@ def run_agent(name: str, system: str, tool_names: list[str], messages: list,
         if reply.stop == "truncated":
             audit(name, "truncated")
             return "(The answer was cut off: it hit the length limit.)"
+        if reply.stop == "done" and finish_tool:  # answered in plain text instead of the form
+            audit(name, "format_retry", text=reply.text[:LOG_CHARS])
+            messages.append({"role": "user", "content": f"Don't answer in plain text: call the {finish_tool} tool."})
+            continue
         if reply.stop == "done":  # no tools requested -> this is the final answer
             audit(name, "answered", chars=len(reply.text), text=reply.text[:LOG_CHARS])
             return reply.text
 
         results = [(call, *execute(name, call, extra_tools)) for call in reply.tool_calls]
         add_results(messages, results)
+        for call, output, is_error in results:
+            if call.name == finish_tool and not is_error:
+                audit(name, "answered", structured=True, text=output[:LOG_CHARS])
+                return output
 
     audit(name, "step_limit")
     return "(Stopped: too many steps.)"

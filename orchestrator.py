@@ -7,6 +7,7 @@ import os
 
 import brain
 import cache
+import docs_answer
 import guardrails
 import loop
 from agents import SPECIALISTS
@@ -20,6 +21,33 @@ ORCHESTRATOR_SYSTEM = (
     "limits, rules) yourself: always delegate those to the docs specialist, even if you think you know. "
     "Finish with a short summary for the user."
 )
+
+
+# Figures the docs specialist said are WRONG this turn ("there is no 2% rate"). The output guardrail
+# lets the reply repeat them, but only if the user said them. Cleared every turn.
+TURN_CORRECTIONS: list[str] = []
+
+
+def ask_docs(task: str) -> str:
+    """The docs specialist must answer with the give_answer form. Python checks every fact against
+    the search results; a rejected form goes back to the model with the reasons, so it can fix it."""
+    def give_answer(**form) -> str:
+        return docs_answer.validate(form, loop.EVIDENCE, task).model_dump_json()
+
+    spec = SPECIALISTS["docs"]
+    output = run_agent("docs", spec["system"], spec["tools"], messages=[{"role": "user", "content": task}],
+                       effort="low", extra_tools={"give_answer": (docs_answer.SCHEMA, give_answer)},
+                       finish_tool="give_answer")
+    try:
+        form = docs_answer.DocsAnswer.model_validate_json(output)
+    except ValueError:  # never produced a valid form ("(Stopped: too many steps.)" etc.)
+        audit("docs", "no_valid_answer", output=output[:loop.LOG_CHARS])
+        return "(The docs specialist couldn't produce a verified answer.)"
+    audit("docs", "verified_answer", status=form.status, facts=len(form.facts), corrections=form.corrections)
+    TURN_CORRECTIONS.extend(form.corrections)
+    if form.status == "answered":
+        cache.store(task, brain.CURRENT_ROLE, form.answer)
+    return form.answer
 
 
 def delegate(specialist: str, task: str) -> str:
@@ -38,10 +66,11 @@ def delegate(specialist: str, task: str) -> str:
             loop.EVIDENCE.append(brain.search_knowledge(task))  # the documents behind the cached answer
             return cached
 
-    answer = run_agent(specialist, spec["system"], spec["tools"],
-                       messages=[{"role": "user", "content": task}], effort="low")
-    if cacheable:
-        cache.store(task, brain.CURRENT_ROLE, answer)
+    if specialist == "docs":
+        answer = ask_docs(task)
+    else:
+        answer = run_agent(specialist, spec["system"], spec["tools"],
+                           messages=[{"role": "user", "content": task}], effort="low")
     print(f"  ← [{specialist}] finished")
     return answer
 
@@ -76,6 +105,24 @@ def report_alerts() -> None:
         print()
 
 
+def handle_turn(history: list, text: str) -> str:
+    """One user message in, one checked reply out. `history` is the chat so far (updated in place).
+    main() and the evals both call this, so the evals test exactly what users get."""
+    audit("user", "request", text=text, role=brain.CURRENT_ROLE)
+    history.append({"role": "user", "content": text})
+    loop.EVIDENCE.clear()  # evidence is per turn
+    TURN_CORRECTIONS.clear()
+    reply = run_agent("orchestrator", ORCHESTRATOR_SYSTEM, tool_names=[], messages=history,
+                      extra_tools={"delegate": (DELEGATE_SCHEMA, delegate)})
+    # Output guardrail: block answers with rates/amounts that no tool result backs up.
+    problems = guardrails.ungrounded(reply, loop.EVIDENCE, text, corrections=TURN_CORRECTIONS)
+    if problems:
+        audit("guardrail", "blocked", ungrounded=problems, text=reply[:loop.LOG_CHARS])
+        reply = guardrails.BLOCKED.format(", ".join(problems))
+        history[-1] = {"role": "assistant", "content": reply}  # don't let the bad answer linger in memory
+    return reply
+
+
 def main():
     brain.CURRENT_ROLE = os.environ.get("AGENT_ROLE", "customer")  # stands in for a real login
     print(f"Agent Lab — your AI team, running on {MODEL} ({BACKEND}). Type a request, or 'quit'.\n"
@@ -107,23 +154,13 @@ def main():
             else:
                 print(f"  Unknown role. Choose: {', '.join(brain.ROLE_LEVEL)}\n")
             continue
-        audit("user", "request", text=text, role=brain.CURRENT_ROLE)
-        history.append({"role": "user", "content": text})
-        loop.EVIDENCE.clear()  # evidence is per turn
         try:
-            reply = run_agent("orchestrator", ORCHESTRATOR_SYSTEM, tool_names=[], messages=history,
-                              extra_tools={"delegate": (DELEGATE_SCHEMA, delegate)})
+            reply = handle_turn(history, text)
         except Exception as e:  # model server down, low API credit, bad key, rate limit...
             audit("system", "error", type=type(e).__name__, message=str(e))
             print(f"\n  ✖ {type(e).__name__}: {e}\n")
             history.clear()  # the half-finished turn can't be resumed cleanly; start fresh
             continue
-        # Output guardrail: block answers with rates/amounts that no tool result backs up.
-        problems = guardrails.ungrounded(reply, loop.EVIDENCE, text)
-        if problems:
-            audit("guardrail", "blocked", ungrounded=problems, text=reply[:loop.LOG_CHARS])
-            reply = guardrails.BLOCKED.format(", ".join(problems))
-            history[-1] = {"role": "assistant", "content": reply}  # don't let the bad answer linger in memory
         print(f"\norchestrator › {reply}\n   (session cost so far: ${cost_usd():.4f})\n")
         report_alerts()  # documents may have changed (and been quarantined) during this turn
 

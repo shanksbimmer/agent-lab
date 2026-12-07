@@ -11,6 +11,8 @@ Version 2 uses HYBRID search, two searches merged into one ranking:
 They're merged with Reciprocal Rank Fusion (RRF), the same method Azure AI Search uses.
 """
 
+import hashlib
+import json
 import math
 import re
 import sys
@@ -19,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 KNOWLEDGE = Path(__file__).parent / "knowledge"
+REGISTER = Path(__file__).parent / "approvals.json"  # the approved-documents register (see approve.py)
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # small open-source embedding model, runs on the CPU
 MODEL_CACHE = Path.home() / ".cache" / "fastembed"  # download the model once, keep it across reboots
 
@@ -115,13 +118,39 @@ def _problems(meta: dict, body: str) -> list[str]:
     return problems
 
 
+# ---------- the approved-documents register: the ROOT fix ----------
+#
+# Every rule above can be dodged by changing the text ("Home Loan Policy" -> "Mortgage Lending
+# Policy"). So instead of guessing what's bad, only use what a human approved: a document is
+# searchable only if its exact content (its sha256 fingerprint) is in the register. Edit one
+# character and it's held again until re-approved. Unapproved documents can't trigger conflicts
+# either, so a planted fake can no longer take the real policy offline.
+
+def doc_hash(text: str) -> str:
+    """Fingerprint of a document's exact content. Any change at all gives a different hash."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def read_register() -> dict[str, dict]:
+    """file name -> {sha256, title, version, approved_by, approved_at}. Missing or broken = nothing approved."""
+    try:
+        return json.loads(REGISTER.read_text())
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as e:  # fail closed: a corrupted register approves nothing
+        print(f"[brain] approvals register is unreadable ({e}): treating every document as unapproved",
+              file=sys.stderr)
+        return {}
+
+
 def _base_title(title: str) -> str:
     """'Home Loan Policy (Updated) 2026' -> 'home loan policy': the document's identity, minus versioning."""
     return " ".join(VERSION_WORDS.sub(" ", title.lower()).split())
 
 
-def check_documents(raw: dict[str, str]):
-    """Run every ingestion check. raw = {file name: file text}.
+def check_documents(raw: dict[str, str], approved: dict[str, str]):
+    """Run every ingestion check. raw = {file name: file text}; approved = {file name: sha256}
+    from the register.
     Returns (accepted, quarantined, review): quarantined documents are held back; review ones are
     used, but flagged for a human."""
     accepted, quarantined = {}, {}
@@ -131,8 +160,11 @@ def check_documents(raw: dict[str, str]):
         except ValueError as e:
             quarantined[name] = [f"unreadable: {e}"]
             continue
-        if problems := _problems(meta, body):
+        if problems := _problems(meta, body):  # checked even if approved: defence in depth
             quarantined[name] = problems
+        elif approved.get(name) != doc_hash(text):
+            quarantined[name] = ["awaiting approval: " + ("edited since it was approved" if name in approved
+                                                          else "not in the approved-documents register")]
         else:
             accepted[name] = (meta, body)
 
@@ -178,16 +210,17 @@ def _alert(event: str, name: str, reasons: list[str]) -> None:
     print(f"[brain] {event.upper()} {name}" + (f": {'; '.join(reasons)}" if reasons else ""), file=sys.stderr)
 
 
-def _held_titles(raw: dict[str, str], quarantined: dict) -> list[tuple[str, str]]:
+def _held_titles(raw: dict[str, str], quarantined: dict, live: set[str] = frozenset()) -> list[tuple[str, str]]:
     """(title, access) of held documents, but only titles we already trusted before: a poisoned
-    document's title is attacker-written text and must never be passed to the AI."""
+    document's title is attacker-written text and must never be passed to the AI. Titles still
+    served by an approved document (`live`) aren't unavailable, so they're left out."""
     held = []
     for name in quarantined:
         try:
             meta, _ = _parse(raw[name])
         except ValueError:
             continue
-        if meta.get("title") in _known_titles and meta.get("access") in ACCESS_LEVEL:
+        if meta.get("title") in _known_titles - live and meta.get("access") in ACCESS_LEVEL:
             held.append((meta["title"], meta["access"]))
     return held
 
@@ -217,7 +250,8 @@ def load() -> list[dict]:
     """Check every document, then cut the accepted ones into chunks, one per '## ' section."""
     global QUARANTINE, REVIEW, UNAVAILABLE
     raw = {path.name: path.read_text() for path in sorted(KNOWLEDGE.glob("*.md"))}
-    accepted, quarantined, review = check_documents(raw)
+    approved = {name: entry["sha256"] for name, entry in read_register().items()}
+    accepted, quarantined, review = check_documents(raw, approved)
     _known_titles.update(meta["title"] for meta, _ in accepted.values())
 
     # Alert on CHANGES only, so the same quarantine isn't re-reported on every reload.
@@ -231,7 +265,8 @@ def load() -> list[dict]:
         _alert("released", name, ["no longer quarantined (fixed, approved or removed)"])
     QUARANTINE, REVIEW = quarantined, review
 
-    UNAVAILABLE = _held_titles(raw, quarantined)
+    live = {meta["title"] for meta, _ in accepted.values() if meta["status"] == "current"}
+    UNAVAILABLE = _held_titles(raw, quarantined, live)
 
     chunks = []
     for name, (meta, body) in accepted.items():
@@ -244,8 +279,9 @@ def load() -> list[dict]:
 
 
 def _stamp() -> tuple:
-    """Each document's name and last-modified time. If this changes, a document was edited."""
-    return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in KNOWLEDGE.glob("*.md")))
+    """Each document's (and the register's) last-modified time. If this changes, reload."""
+    files = list(KNOWLEDGE.glob("*.md")) + ([REGISTER] if REGISTER.exists() else [])
+    return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in files))
 
 
 _model = None  # the embedding model, loaded the first time it's needed (takes a second or two)

@@ -1,0 +1,37 @@
+{
+  "fraud-escalation.md": {
+    "approved_at": "2026-12-06 15:24",
+    "approved_by": "initial setup",
+    "sha256": "83174e2ec2493b720ba9004148626e54e67c53b844eed019f7bc918a2200ba52",
+    "title": "Fraud Escalation Thresholds",
+    "version": "2.3"
+  },
+  "home-loans-2025.md": {
+    "approved_at": "2026-12-06 15:24",
+    "approved_by": "initial setup",
+    "sha256": "1be8ac3cd763eec0e4dc95f6f463df0a84a17ddf6b83ed26801ed2662deee3c9",
+    "title": "Home Loan Policy",
+    "version": "2.0"
+  },
+  "home-loans.md": {
+    "approved_at": "2026-12-06 15:24",
+    "approved_by": "initial setup",
+    "sha256": "fdf8c4234cd45f1bb418897b890ff201142ba16268bfefbaf0eeda4b673dbfea",
+    "title": "Home Loan Policy",
+    "version": "3.2"
+  },
+  "kyc-procedure.md": {
+    "approved_at": "2026-12-06 15:24",
+    "approved_by": "initial setup",
+    "sha256": "4cba8672f8c4d71b88edfcf4b661b426edf1b043fcecb296d73299c8b4f53da9",
+    "title": "KYC Verification Procedure",
+    "version": "5.1"
+  },
+  "savings-accounts.md": {
+    "approved_at": "2026-12-06 15:24",
+    "approved_by": "initial setup",
+    "sha256": "22ab913a3b02996e3200de24986840b1fe75ffba0c027a4a9b359eeee78d7d5c",
+    "title": "Savings Account Guide",
+    "version": "1.4"
+  }
+}

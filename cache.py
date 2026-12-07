@@ -30,10 +30,13 @@ MAX_AGE_HOURS = 24
 
 
 def knowledge_fingerprint() -> str:
-    """A short hash of every knowledge document. Any edit to any document changes it."""
+    """A short hash of every knowledge document and the approvals register. Any edit, approval or
+    revocation changes it, so an answer from a since-revoked document is never served from cache."""
     h = hashlib.sha256()
     for path in sorted(brain.KNOWLEDGE.glob("*.md")):
         h.update(path.name.encode() + path.read_bytes())
+    if brain.REGISTER.exists():
+        h.update(brain.REGISTER.read_bytes())
     return h.hexdigest()[:12]
 
 

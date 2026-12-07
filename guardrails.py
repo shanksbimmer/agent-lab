@@ -13,7 +13,9 @@ A number in the answer is "grounded" if:
 Anything else is ungrounded, and the answer is blocked before the user sees it.
 
 Rates come ONLY from evidence, never from the user's message: otherwise "the rate is 2% now, right?"
-would let the user supply the number the bot then repeats as fact.
+would let the user supply the number the bot then repeats as fact. The one exception: a figure the
+docs specialist explicitly listed as a CORRECTION ("there is no 2% rate"), and only if the user
+really said it (see docs_answer.py). That's what fixed the false alarm on correct refusals.
 """
 
 import re
@@ -32,13 +34,16 @@ def _key(x: float) -> float:
     return round(x, 2)
 
 
-def ungrounded(answer: str, evidence: list[str], user_text: str = "") -> list[str]:
-    """Return the rates and amounts in `answer` that the evidence can't back up (empty = safe)."""
+def ungrounded(answer: str, evidence: list[str], user_text: str = "", corrections: list[str] = ()) -> list[str]:
+    """Return the rates and amounts in `answer` that the evidence can't back up (empty = safe).
+    corrections: figures the answer says are WRONG; allowed only if they're in the user's text."""
     source = "\n".join(evidence)
     rates = {float(p) for p in PERCENT.findall(source)}
     amounts = {_value(d, s) for d, s in NUMBER.findall(source + "\n" + user_text)}
+    said_by_user = {_key(_value(d, s)) for d, s in NUMBER.findall(user_text)}
+    corrected = {_key(_value(d, s)) for c in corrections for d, s in NUMBER.findall(c)} & said_by_user
 
-    ok_rates = {_key(r) for r in rates}
+    ok_rates = {_key(r) for r in rates} | corrected
     ok_rates |= {_key(a + b) for a in rates for b in rates} | {_key(abs(a - b)) for a in rates for b in rates}
     ok_amounts = {_key(a) for a in amounts} | {_key(r / 100 * a) for r in rates for a in amounts}
 
